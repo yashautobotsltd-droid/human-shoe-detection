@@ -1,0 +1,23 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Run Laptop Shoe Detection (Webcam)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}\\laptop\\shoe_detection.py",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "args": ["--source", "0"]
+        },
+        {
+            "name": "Run Laptop Human Detection (Webcam)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}\\laptop\\human_detection.py",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "args": ["--source", "0"]
+        }
+    ]
+}
