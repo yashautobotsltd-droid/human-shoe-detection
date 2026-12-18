@@ -1,6 +1,8 @@
 import argparse
+import os
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
@@ -16,6 +18,15 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 DETECTION_CLASSES = ["person", "shoe", "sneaker", "boot", "sandal", "barefoot"]
 SHOE_LABELS = {"shoe", "sneaker", "boot", "sandal"}
 _alert_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class DetectionResult:
+    shoes: List[Tuple[float, float, float, float, float, str]]
+    persons: List[Tuple[float, float, float, float, Tuple[int, int, int], str]]
+    status_msg: str
+    banner_color: Tuple[int, int, int]
+    shoe_alert: bool
 
 
 def _play_beep() -> None:
@@ -69,7 +80,7 @@ def is_in_foot_zone(
 
 def draw_banner(frame, message: str, bg_color: Tuple[int, int, int]) -> None:
     """Draw a high-contrast message banner across the top of the frame."""
-    h, w = frame.shape[:2]
+    _, w = frame.shape[:2]
     cv2.rectangle(frame, (0, 0), (w, 48), bg_color, -1)
     cv2.putText(
         frame,
@@ -82,18 +93,18 @@ def draw_banner(frame, message: str, bg_color: Tuple[int, int, int]) -> None:
     )
 
 
-def analyze_frame(
+def extract_detections(
     model: YOLOWorld,
     frame,
     person_conf: float,
     shoe_conf: float,
-) -> Tuple[object, str, bool]:
-    """Detect people and footwear, annotate the frame, and return (frame, status_message, shoe_alert)."""
-    annotated = frame.copy()
+    imgsz: int = 320,
+) -> DetectionResult:
+    """Run YOLO-World inference and classify people as wearing shoes or not."""
     min_conf = min(person_conf, shoe_conf)
-    results = model.predict(source=frame, conf=min_conf, verbose=False)[0]
+    results = model.predict(source=frame, conf=min_conf, imgsz=imgsz, verbose=False)[0]
 
-    persons: List[Tuple[float, float, float, float, float]] = []
+    raw_persons: List[Tuple[float, float, float, float, float]] = []
     shoes: List[Tuple[float, float, float, float, float, str]] = []
     barefeet: List[Tuple[float, float, float, float, float]] = []
 
@@ -105,28 +116,17 @@ def analyze_frame(
             x1, y1, x2, y2 = [float(v) for v in box.xyxy[0].tolist()]
 
             if label == "person" and conf >= person_conf:
-                persons.append((x1, y1, x2, y2, conf))
+                raw_persons.append((x1, y1, x2, y2, conf))
             elif label in SHOE_LABELS and conf >= shoe_conf:
                 shoes.append((x1, y1, x2, y2, conf, label))
             elif label == "barefoot" and conf >= shoe_conf:
                 barefeet.append((x1, y1, x2, y2, conf))
 
+    annotated_persons: List[Tuple[float, float, float, float, Tuple[int, int, int], str]] = []
     wearing_count = 0
     not_wearing_count = 0
 
-    for sx1, sy1, sx2, sy2, sconf, slabel in shoes:
-        cv2.rectangle(annotated, (int(sx1), int(sy1)), (int(sx2), int(sy2)), (255, 200, 0), 2)
-        cv2.putText(
-            annotated,
-            f"{slabel} {sconf:.2f}",
-            (int(sx1), max(int(sy1) - 6, 60)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (255, 200, 0),
-            2,
-        )
-
-    for idx, (px1, py1, px2, py2, pconf) in enumerate(persons, start=1):
+    for idx, (px1, py1, px2, py2, pconf) in enumerate(raw_persons, start=1):
         pbox = (px1, py1, px2, py2)
         has_shoe = any(is_in_foot_zone(s[:4], pbox) for s in shoes)
         has_barefoot = any(is_in_foot_zone(b[:4], pbox) for b in barefeet)
@@ -141,16 +141,7 @@ def analyze_frame(
             suffix = " (barefoot)" if has_barefoot else ""
             tag = f"Person {idx}: NOT WEARING SHOES{suffix} ({pconf:.2f})"
 
-        cv2.rectangle(annotated, (int(px1), int(py1)), (int(px2), int(py2)), color, 2)
-        cv2.putText(
-            annotated,
-            tag,
-            (int(px1), max(int(py1) - 10, 68)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.65,
-            color,
-            2,
-        )
+        annotated_persons.append((px1, py1, px2, py2, color, tag))
 
     if wearing_count > 0 and not_wearing_count == 0:
         status_msg = f"MESSAGE: Person wearing shoes detected! ({wearing_count})"
@@ -170,8 +161,77 @@ def analyze_frame(
         status_msg = "No person detected"
         banner_color = (0, 150, 0)
 
-    draw_banner(annotated, status_msg, banner_color)
-    return annotated, status_msg, wearing_count > 0
+    return DetectionResult(
+        shoes=shoes,
+        persons=annotated_persons,
+        status_msg=status_msg,
+        banner_color=banner_color,
+        shoe_alert=wearing_count > 0,
+    )
+
+
+def render_overlay(frame, detection: DetectionResult):
+    """Draw bounding boxes and top message banner onto a copy of the frame."""
+    annotated = frame.copy()
+
+    for sx1, sy1, sx2, sy2, sconf, slabel in detection.shoes:
+        cv2.rectangle(annotated, (int(sx1), int(sy1)), (int(sx2), int(sy2)), (255, 200, 0), 2)
+        cv2.putText(
+            annotated,
+            f"{slabel} {sconf:.2f}",
+            (int(sx1), max(int(sy1) - 6, 60)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (255, 200, 0),
+            2,
+        )
+
+    for px1, py1, px2, py2, color, tag in detection.persons:
+        cv2.rectangle(annotated, (int(px1), int(py1)), (int(px2), int(py2)), color, 2)
+        cv2.putText(
+            annotated,
+            tag,
+            (int(px1), max(int(py1) - 10, 68)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
+            color,
+            2,
+        )
+
+    draw_banner(annotated, detection.status_msg, detection.banner_color)
+    return annotated
+
+
+def analyze_frame(
+    model: YOLOWorld,
+    frame,
+    person_conf: float,
+    shoe_conf: float,
+    imgsz: int = 320,
+) -> Tuple[object, str, bool]:
+    """Detect people and footwear, annotate the frame, and return (frame, status_message, shoe_alert)."""
+    detection = extract_detections(model, frame, person_conf, shoe_conf, imgsz=imgsz)
+    return render_overlay(frame, detection), detection.status_msg, detection.shoe_alert
+
+
+def open_capture(source: Union[str, int], width: int = 640, height: int = 480) -> cv2.VideoCapture:
+    """Open a camera or video source with minimal buffering lag."""
+    if os.name == "nt" and isinstance(source, int):
+        cap = cv2.VideoCapture(source, cv2.CAP_DSHOW)
+        if not cap.isOpened():
+            cap.release()
+            cap = cv2.VideoCapture(source)
+    else:
+        cap = cv2.VideoCapture(source)
+
+    if not cap.isOpened():
+        raise RuntimeError(f"Could not open video source: {source}")
+
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    if isinstance(source, int):
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    return cap
 
 
 def detect_on_image(
@@ -179,6 +239,7 @@ def detect_on_image(
     image_path: str,
     person_conf: float,
     shoe_conf: float,
+    imgsz: int = 320,
     sound_enabled: bool = True,
 ) -> None:
     """Run person + shoe detection on a single image and display the result."""
@@ -186,7 +247,9 @@ def detect_on_image(
     if frame is None:
         raise FileNotFoundError(f"Could not read image: {image_path}")
 
-    annotated, status_msg, shoe_alert = analyze_frame(model, frame, person_conf, shoe_conf)
+    annotated, status_msg, shoe_alert = analyze_frame(
+        model, frame, person_conf, shoe_conf, imgsz=imgsz
+    )
     print(status_msg)
     if sound_enabled and shoe_alert:
         trigger_sound_alert()
@@ -196,41 +259,120 @@ def detect_on_image(
     cv2.destroyAllWindows()
 
 
-def detect_on_stream(
+class AlertTracker:
+    """Print status transitions once and rate-limit audio alerts."""
+
+    def __init__(self, sound_enabled: bool, cooldown: float) -> None:
+        self.sound_enabled = sound_enabled
+        self.cooldown = cooldown
+        self.last_msg: Optional[str] = None
+        self.last_alert_time = -cooldown
+
+    def update(self, status_msg: str, shoe_alert: bool) -> None:
+        if status_msg != self.last_msg:
+            print(status_msg)
+            self.last_msg = status_msg
+
+        if self.sound_enabled and shoe_alert:
+            now = time.monotonic()
+            if now - self.last_alert_time >= self.cooldown:
+                trigger_sound_alert()
+                self.last_alert_time = now
+
+
+def _detect_live_async(
+    cap: cv2.VideoCapture,
     model: YOLOWorld,
-    source: Union[str, int],
     person_conf: float,
     shoe_conf: float,
-    sound_enabled: bool = True,
-    alert_cooldown: float = 3.0,
+    imgsz: int,
+    tracker: AlertTracker,
 ) -> None:
-    """Run real-time person + shoe detection on a webcam or video stream."""
-    cap = cv2.VideoCapture(source)
-    if not cap.isOpened():
-        raise RuntimeError(f"Could not open video source: {source}")
+    """Keep display frames at full camera FPS while running YOLO inference in the background."""
+    state_lock = threading.Lock()
+    frame_ready = threading.Event()
+    stop_event = threading.Event()
 
-    print("Press 'q' in the video window to quit.")
-    last_msg: Optional[str] = None
-    last_alert_time = -alert_cooldown
+    latest_frame = None
+    latest_result = DetectionResult(
+        shoes=[],
+        persons=[],
+        status_msg="Starting detection...",
+        banner_color=(0, 150, 0),
+        shoe_alert=False,
+    )
+
+    def worker() -> None:
+        nonlocal latest_result
+        while not stop_event.is_set():
+            if not frame_ready.wait(timeout=0.1):
+                continue
+            with state_lock:
+                frame_to_run = latest_frame
+                frame_ready.clear()
+            if frame_to_run is None:
+                continue
+
+            result = extract_detections(
+                model, frame_to_run, person_conf, shoe_conf, imgsz=imgsz
+            )
+            with state_lock:
+                latest_result = result
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+
     try:
         while True:
             ret, frame = cap.read()
             if not ret:
                 break
 
+            with state_lock:
+                latest_frame = frame.copy()
+                current_result = latest_result
+            frame_ready.set()
+
+            tracker.update(current_result.status_msg, current_result.shoe_alert)
+            annotated = render_overlay(frame, current_result)
+            cv2.imshow("YOLO Person & Shoe Detection", annotated)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+    finally:
+        stop_event.set()
+        frame_ready.set()
+        thread.join(timeout=1.0)
+
+
+def detect_on_stream(
+    model: YOLOWorld,
+    source: Union[str, int],
+    person_conf: float,
+    shoe_conf: float,
+    imgsz: int = 320,
+    sound_enabled: bool = True,
+    alert_cooldown: float = 3.0,
+) -> None:
+    """Run person + shoe detection on a webcam, stream URL, or video file."""
+    cap = open_capture(source)
+    print("Press 'q' in the video window to quit.")
+    is_live = isinstance(source, int) or source.startswith(("http://", "https://", "rtsp://"))
+    tracker = AlertTracker(sound_enabled=sound_enabled, cooldown=alert_cooldown)
+
+    try:
+        if is_live:
+            _detect_live_async(cap, model, person_conf, shoe_conf, imgsz, tracker)
+            return
+
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+
             annotated, status_msg, shoe_alert = analyze_frame(
-                model, frame, person_conf, shoe_conf
+                model, frame, person_conf, shoe_conf, imgsz=imgsz
             )
-            if status_msg != last_msg:
-                print(status_msg)
-                last_msg = status_msg
-
-            if sound_enabled and shoe_alert:
-                now = time.monotonic()
-                if now - last_alert_time >= alert_cooldown:
-                    trigger_sound_alert()
-                    last_alert_time = now
-
+            tracker.update(status_msg, shoe_alert)
             cv2.imshow("YOLO Person & Shoe Detection", annotated)
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
@@ -264,6 +406,12 @@ def parse_args() -> argparse.Namespace:
         help="Confidence threshold for shoe/barefoot detection (0.0 - 1.0)",
     )
     parser.add_argument(
+        "--imgsz",
+        type=int,
+        default=320,
+        help="Inference resolution (default: 320 for smooth CPU speed; use 640 for max detail)",
+    )
+    parser.add_argument(
         "--no-sound",
         action="store_true",
         help="Disable the audio beep alert when a person wearing shoes is detected",
@@ -284,13 +432,16 @@ if __name__ == "__main__":
     sound_on = not args.no_sound
 
     if isinstance(src, str) and Path(src).suffix.lower() in IMAGE_EXTENSIONS:
-        detect_on_image(yolo_model, src, args.person_conf, args.shoe_conf, sound_on)
+        detect_on_image(
+            yolo_model, src, args.person_conf, args.shoe_conf, args.imgsz, sound_on
+        )
     else:
         detect_on_stream(
             yolo_model,
             src,
             args.person_conf,
             args.shoe_conf,
+            args.imgsz,
             sound_on,
             args.alert_cooldown,
         )

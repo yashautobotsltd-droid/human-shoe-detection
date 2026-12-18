@@ -30,8 +30,9 @@ cd human-shoe-detection
 ### Person + Shoe Detection (`shoe_detection.py`)
 ```powershell
 python laptop\shoe_detection.py
+python laptop\shoe_detection.py --source 1
 python laptop\shoe_detection.py --source path\to\video.mp4
-python laptop\shoe_detection.py --person-conf 0.45 --shoe-conf 0.25 --alert-cooldown 3.0
+python laptop\shoe_detection.py --imgsz 320 --person-conf 0.45 --shoe-conf 0.25 --alert-cooldown 3.0
 python laptop\shoe_detection.py --no-sound
 ```
 - **Red banner & box + beep alert:** Person wearing shoes detected.
