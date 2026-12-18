@@ -17,7 +17,29 @@ except ImportError:
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 DETECTION_CLASSES = ["person", "shoe", "sneaker", "boot", "sandal", "barefoot"]
 SHOE_LABELS = {"shoe", "sneaker", "boot", "sandal"}
+WINDOW_NAME = "YOLO Person & Shoe Detection"
 _alert_lock = threading.Lock()
+
+
+def setup_window(fullscreen: bool = True) -> None:
+    """Create a resizable window and optionally switch it to fullscreen."""
+    cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+    if fullscreen:
+        cv2.setWindowProperty(
+            WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN
+        )
+
+
+def handle_window_key(is_fullscreen: bool) -> Tuple[bool, bool]:
+    """Process keyboard shortcuts (q/Esc to quit, f to toggle fullscreen)."""
+    key = cv2.waitKey(1) & 0xFF
+    if key in (ord("q"), 27):
+        return True, is_fullscreen
+    if key == ord("f"):
+        is_fullscreen = not is_fullscreen
+        mode = cv2.WINDOW_FULLSCREEN if is_fullscreen else cv2.WINDOW_NORMAL
+        cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, mode)
+    return False, is_fullscreen
 
 
 @dataclass(frozen=True)
@@ -241,6 +263,7 @@ def detect_on_image(
     shoe_conf: float,
     imgsz: int = 320,
     sound_enabled: bool = True,
+    fullscreen: bool = True,
 ) -> None:
     """Run person + shoe detection on a single image and display the result."""
     frame = cv2.imread(image_path)
@@ -254,7 +277,8 @@ def detect_on_image(
     if sound_enabled and shoe_alert:
         trigger_sound_alert()
 
-    cv2.imshow("YOLO Person & Shoe Detection", annotated)
+    setup_window(fullscreen=fullscreen)
+    cv2.imshow(WINDOW_NAME, annotated)
     cv2.waitKey(0)
     cv2.destroyAllWindows()
 
@@ -287,6 +311,7 @@ def _detect_live_async(
     shoe_conf: float,
     imgsz: int,
     tracker: AlertTracker,
+    is_fullscreen: bool,
 ) -> None:
     """Keep display frames at full camera FPS while running YOLO inference in the background."""
     state_lock = threading.Lock()
@@ -335,8 +360,9 @@ def _detect_live_async(
 
             tracker.update(current_result.status_msg, current_result.shoe_alert)
             annotated = render_overlay(frame, current_result)
-            cv2.imshow("YOLO Person & Shoe Detection", annotated)
-            if cv2.waitKey(1) & 0xFF == ord("q"):
+            cv2.imshow(WINDOW_NAME, annotated)
+            should_quit, is_fullscreen = handle_window_key(is_fullscreen)
+            if should_quit:
                 break
     finally:
         stop_event.set()
@@ -352,16 +378,21 @@ def detect_on_stream(
     imgsz: int = 320,
     sound_enabled: bool = True,
     alert_cooldown: float = 3.0,
+    fullscreen: bool = True,
 ) -> None:
     """Run person + shoe detection on a webcam, stream URL, or video file."""
     cap = open_capture(source)
-    print("Press 'q' in the video window to quit.")
+    setup_window(fullscreen=fullscreen)
+    print("Press 'q' or Esc to quit, 'f' to toggle fullscreen.")
     is_live = isinstance(source, int) or source.startswith(("http://", "https://", "rtsp://"))
     tracker = AlertTracker(sound_enabled=sound_enabled, cooldown=alert_cooldown)
+    is_fullscreen = fullscreen
 
     try:
         if is_live:
-            _detect_live_async(cap, model, person_conf, shoe_conf, imgsz, tracker)
+            _detect_live_async(
+                cap, model, person_conf, shoe_conf, imgsz, tracker, is_fullscreen
+            )
             return
 
         while True:
@@ -373,8 +404,9 @@ def detect_on_stream(
                 model, frame, person_conf, shoe_conf, imgsz=imgsz
             )
             tracker.update(status_msg, shoe_alert)
-            cv2.imshow("YOLO Person & Shoe Detection", annotated)
-            if cv2.waitKey(1) & 0xFF == ord("q"):
+            cv2.imshow(WINDOW_NAME, annotated)
+            should_quit, is_fullscreen = handle_window_key(is_fullscreen)
+            if should_quit:
                 break
     finally:
         cap.release()
@@ -422,6 +454,11 @@ def parse_args() -> argparse.Namespace:
         default=3.0,
         help="Minimum seconds between repeated sound alerts (default: 3.0)",
     )
+    parser.add_argument(
+        "--windowed",
+        action="store_true",
+        help="Start in a resizable window instead of fullscreen",
+    )
     return parser.parse_args()
 
 
@@ -430,10 +467,17 @@ if __name__ == "__main__":
     yolo_model = load_shoe_model(args.model)
     src: Union[str, int] = int(args.source) if args.source.isdigit() else args.source
     sound_on = not args.no_sound
+    fullscreen = not args.windowed
 
     if isinstance(src, str) and Path(src).suffix.lower() in IMAGE_EXTENSIONS:
         detect_on_image(
-            yolo_model, src, args.person_conf, args.shoe_conf, args.imgsz, sound_on
+            yolo_model,
+            src,
+            args.person_conf,
+            args.shoe_conf,
+            args.imgsz,
+            sound_on,
+            fullscreen,
         )
     else:
         detect_on_stream(
@@ -444,4 +488,5 @@ if __name__ == "__main__":
             args.imgsz,
             sound_on,
             args.alert_cooldown,
+            fullscreen,
         )

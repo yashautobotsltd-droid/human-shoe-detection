@@ -34,9 +34,11 @@ python laptop\shoe_detection.py --source 1
 python laptop\shoe_detection.py --source path\to\video.mp4
 python laptop\shoe_detection.py --imgsz 320 --person-conf 0.45 --shoe-conf 0.25 --alert-cooldown 3.0
 python laptop\shoe_detection.py --no-sound
+python laptop\shoe_detection.py --windowed
 ```
 - **Red banner & box + beep alert:** Person wearing shoes detected.
 - **Green banner & box:** Person not wearing shoes or no person detected.
+- **Shortcuts:** Press **`f`** to toggle fullscreen/windowed, **`q`** or **`Esc`** to quit.
 
 ### Human-Only Detection (`human_detection.py`)
 ```powershell
