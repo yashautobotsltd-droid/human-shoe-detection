@@ -36,7 +36,7 @@ python laptop\shoe_detection.py --imgsz 320 --person-conf 0.45 --shoe-conf 0.25 
 python laptop\shoe_detection.py --no-sound
 python laptop\shoe_detection.py --windowed
 ```
-- **Red banner & box + beep alert:** Person wearing shoes detected.
+- **Red banner & box + voice alert:** Speaks `"Please take out the shoes outside"` when a person wearing shoes is detected (`--alert-text` to customize, `--no-sound` to mute).
 - **Green banner & box:** Person not wearing shoes or no person detected.
 - **Shortcuts:** Press **`f`** to toggle fullscreen/windowed, **`q`** or **`Esc`** to quit.
 

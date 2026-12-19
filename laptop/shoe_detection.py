@@ -1,5 +1,6 @@
 import argparse
 import os
+import subprocess
 import threading
 import time
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 DETECTION_CLASSES = ["person", "shoe", "sneaker", "boot", "sandal", "barefoot"]
 SHOE_LABELS = {"shoe", "sneaker", "boot", "sandal"}
 WINDOW_NAME = "YOLO Person & Shoe Detection"
+DEFAULT_ALERT_TEXT = "Please take out the shoes outside"
 _alert_lock = threading.Lock()
 
 
@@ -51,11 +53,33 @@ class DetectionResult:
     shoe_alert: bool
 
 
-def _play_beep() -> None:
-    """Play a two-tone alert beep without overlapping previous alerts."""
+def _speak_or_beep(text: str) -> None:
+    """Speak the alert message offline on Windows (with beep fallback) without overlapping."""
     if not _alert_lock.acquire(blocking=False):
         return
     try:
+        if os.name == "nt":
+            try:
+                env = {**os.environ, "SPEAK_TEXT": text}
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.run(
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-Command",
+                        "Add-Type -AssemblyName System.Speech; "
+                        "(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:SPEAK_TEXT)",
+                    ],
+                    env=env,
+                    creationflags=flags,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except Exception:
+                pass
+
         if winsound is not None:
             winsound.Beep(1200, 180)
             time.sleep(0.08)
@@ -66,9 +90,9 @@ def _play_beep() -> None:
         _alert_lock.release()
 
 
-def trigger_sound_alert() -> None:
-    """Launch the alert beep in a background thread so video frames never stall."""
-    threading.Thread(target=_play_beep, daemon=True).start()
+def trigger_sound_alert(text: str = DEFAULT_ALERT_TEXT) -> None:
+    """Launch the voice alert in a background thread so video frames never stall."""
+    threading.Thread(target=_speak_or_beep, args=(text,), daemon=True).start()
 
 
 def load_shoe_model(model_name: str = "yolov8s-worldv2.pt") -> YOLOWorld:
@@ -166,7 +190,7 @@ def extract_detections(
         annotated_persons.append((px1, py1, px2, py2, color, tag))
 
     if wearing_count > 0 and not_wearing_count == 0:
-        status_msg = f"MESSAGE: Person wearing shoes detected! ({wearing_count})"
+        status_msg = f"MESSAGE: Please take out the shoes outside! ({wearing_count})"
         banner_color = (0, 0, 190)
     elif wearing_count > 0 and not_wearing_count > 0:
         status_msg = (
@@ -264,6 +288,7 @@ def detect_on_image(
     imgsz: int = 320,
     sound_enabled: bool = True,
     fullscreen: bool = True,
+    alert_text: str = DEFAULT_ALERT_TEXT,
 ) -> None:
     """Run person + shoe detection on a single image and display the result."""
     frame = cv2.imread(image_path)
@@ -275,7 +300,7 @@ def detect_on_image(
     )
     print(status_msg)
     if sound_enabled and shoe_alert:
-        trigger_sound_alert()
+        trigger_sound_alert(alert_text)
 
     setup_window(fullscreen=fullscreen)
     cv2.imshow(WINDOW_NAME, annotated)
@@ -284,11 +309,17 @@ def detect_on_image(
 
 
 class AlertTracker:
-    """Print status transitions once and rate-limit audio alerts."""
+    """Print status transitions once and rate-limit voice alerts."""
 
-    def __init__(self, sound_enabled: bool, cooldown: float) -> None:
+    def __init__(
+        self,
+        sound_enabled: bool,
+        cooldown: float,
+        alert_text: str = DEFAULT_ALERT_TEXT,
+    ) -> None:
         self.sound_enabled = sound_enabled
         self.cooldown = cooldown
+        self.alert_text = alert_text
         self.last_msg: Optional[str] = None
         self.last_alert_time = -cooldown
 
@@ -297,10 +328,10 @@ class AlertTracker:
             print(status_msg)
             self.last_msg = status_msg
 
-        if self.sound_enabled and shoe_alert:
+        if self.sound_enabled and shoe_alert and not _alert_lock.locked():
             now = time.monotonic()
             if now - self.last_alert_time >= self.cooldown:
-                trigger_sound_alert()
+                trigger_sound_alert(self.alert_text)
                 self.last_alert_time = now
 
 
@@ -377,15 +408,18 @@ def detect_on_stream(
     shoe_conf: float,
     imgsz: int = 320,
     sound_enabled: bool = True,
-    alert_cooldown: float = 3.0,
+    alert_cooldown: float = 4.0,
     fullscreen: bool = True,
+    alert_text: str = DEFAULT_ALERT_TEXT,
 ) -> None:
     """Run person + shoe detection on a webcam, stream URL, or video file."""
     cap = open_capture(source)
     setup_window(fullscreen=fullscreen)
     print("Press 'q' or Esc to quit, 'f' to toggle fullscreen.")
     is_live = isinstance(source, int) or source.startswith(("http://", "https://", "rtsp://"))
-    tracker = AlertTracker(sound_enabled=sound_enabled, cooldown=alert_cooldown)
+    tracker = AlertTracker(
+        sound_enabled=sound_enabled, cooldown=alert_cooldown, alert_text=alert_text
+    )
     is_fullscreen = fullscreen
 
     try:
@@ -446,13 +480,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--no-sound",
         action="store_true",
-        help="Disable the audio beep alert when a person wearing shoes is detected",
+        help="Disable the voice alert when a person wearing shoes is detected",
     )
     parser.add_argument(
         "--alert-cooldown",
         type=float,
-        default=3.0,
-        help="Minimum seconds between repeated sound alerts (default: 3.0)",
+        default=4.0,
+        help="Minimum seconds between repeated voice alerts (default: 4.0)",
+    )
+    parser.add_argument(
+        "--alert-text",
+        default=DEFAULT_ALERT_TEXT,
+        help=f"Spoken alert phrase (default: '{DEFAULT_ALERT_TEXT}')",
     )
     parser.add_argument(
         "--windowed",
@@ -478,6 +517,7 @@ if __name__ == "__main__":
             args.imgsz,
             sound_on,
             fullscreen,
+            args.alert_text,
         )
     else:
         detect_on_stream(
@@ -489,4 +529,5 @@ if __name__ == "__main__":
             sound_on,
             args.alert_cooldown,
             fullscreen,
+            args.alert_text,
         )
